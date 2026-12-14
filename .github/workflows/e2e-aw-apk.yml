@@ -1,0 +1,96 @@
+# Throwaway: x86_64 APKs for the Android wheel e2e, both from one Full Flutter CI library: "fix" from
+# the fix commit, "base" with its two changed files put back to its parent. Triggered by e2e/aw/BUILD.
+name: Android wheel e2e APKs
+
+on:
+  push:
+    branches: [e2e/android-wheel]
+    paths: [e2e/aw/BUILD]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  NDK_VERSION: "r28c"
+  FIX_SHA: 6c81d19268cf0705532af6def63e7e50cf69e5fa
+  BASE_SHA: afe9bda1d5ec0d2cbcad8650c86dd75d0ce56ce0
+  # #17571's Full Flutter CI at the base commit: same Rust library and bridge.
+  LIB_RUN: "49266057193"
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.FIX_SHA }}
+          persist-credentials: false
+          # Gradle runs `cargo metadata` to find rustls-platform-verifier's maven repo.
+          submodules: recursive
+      - name: Fetch the library and the bridge files
+        run: |
+          fetch() { # artifact dir
+            local id
+            id=$(gh api "repos/$R/actions/runs/$LIB_RUN/artifacts?name=$1" -q '.artifacts[0].id // empty')
+            [ -n "$id" ] || { echo "no artifact $1"; exit 1; }
+            gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+            mkdir -p "$2" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$2"
+          }
+          fetch bridge-artifact .
+          fetch librustdesk.so.x86_64-linux-android lib
+          ls -l lib flutter/lib/generated_bridge.dart
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+      - name: Install Java 17
+        run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk-headless
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+      - name: Build the APKs
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
+          cp $(find lib -name '*.so' | head -1) ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
+          mkdir -p apk/fix apk/base
+          git log --oneline -1
+          (cd flutter && flutter build apk --release --target-platform android-x64 --split-per-abi)
+          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/fix/app.apk
+          git fetch --no-tags --depth=1 https://github.com/$R "$BASE_SHA"
+          for f in flutter/lib/models/input_model.dart flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt; do
+            git show "$BASE_SHA:$f" > "$f"
+          done
+          git diff --stat
+          (cd flutter && flutter build apk --release --target-platform android-x64 --split-per-abi)
+          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/base/app.apk
+          ls -lR apk
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: apk
+          path: apk
+          retention-days: 3

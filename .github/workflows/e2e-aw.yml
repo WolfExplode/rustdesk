@@ -31,6 +31,18 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/host.deb" https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.deb
           echo "45d7a83502ef6db51bb59f3e513b4ed074b88ec9fd6750a3b24c294d2fe8673b  $RUNNER_TEMP/apk/rel/app.apk" | sha256sum -c
           echo "351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f  $RUNNER_TEMP/host.deb" | sha256sum -c
+      - name: APKs from the build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          run=$(sed -n 1p e2e/aw/RUN)
+          [ "$run" = release ] && exit 0
+          id=$(gh api "repos/$R/actions/runs/$run/artifacts?name=apk" -q '.artifacts[0].id // empty')
+          [ -n "$id" ] || { echo "no apk artifact in run $run"; exit 1; }
+          gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/apk.zip"
+          unzip -o -q "$RUNNER_TEMP/apk.zip" -d "$RUNNER_TEMP/apk"
+          ls -lR "$RUNNER_TEMP/apk"
       - name: Host
         run: bash e2e/aw/host.sh "$RUNNER_TEMP/host.deb"
       - name: Enable KVM

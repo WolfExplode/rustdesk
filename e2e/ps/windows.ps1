@@ -26,6 +26,14 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  public static string Under(int x, int y) {
+    var p = new POINT(); p.X = x; p.Y = y;
+    var sb = new System.Text.StringBuilder(512); GetWindowText(GetAncestor(WindowFromPoint(p), 2), sb, 512);
+    return sb.ToString();
+  }
   public static IntPtr Find(string part) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -82,12 +90,16 @@ foreach ($variant in $variants) {
     for ($i = 0; $i -lt 90 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Seconds 1; $h = [W]::Find('pagescroll-host') }
     Start-Sleep -Seconds 15
     [W]::ShowWindow($h, 9) | Out-Null
+    # A windows-11-arm image can also start with the Start menu open over everything.
+    [W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero); Start-Sleep -Seconds 1
     [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
     [W]::SetForegroundWindow($h) | Out-Null
     $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
     [W]::SetCursorPos([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2) + 40) | Out-Null
     Start-Sleep -Seconds 2
     Shot "session-$variant-$mode"
+    $cx = [int](($r.Left + $r.Right) / 2); $cy = [int](($r.Top + $r.Bottom) / 2) + 40
+    Log "under the cursor: $([W]::Under($cx, $cy))"
     foreach ($n in -1, 1) {
       Log "== case $variant-$mode std:$n start"
       [W]::mouse_event(0x0800, 0, 0, 120 * $n, [UIntPtr]::Zero)

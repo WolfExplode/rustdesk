@@ -19,7 +19,9 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
+import '../widgets/android_session_toolbar_slot.dart';
 import '../widgets/dialog.dart';
+import '../widgets/keyboard_toolbar_settings.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
@@ -917,6 +919,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           ),
           if (!disabledSettings)
             SettingsTile.navigation(
+              leading: Icon(Icons.tune),
+              title: Text(translate('Keyboard toolbar')),
+              description: Text(translate('Choose which buttons to show')),
+              trailing: Icon(Icons.arrow_forward_ios),
+              onPressed: (context) => showKeyboardToolbarSettings(context),
+            ),
+          if (!disabledSettings)
+            SettingsTile.navigation(
               leading: Icon(Icons.keyboard_outlined),
               title: Text(translate('Keyboard shortcuts')),
               description: Text(ShortcutModel.isEnabled()
@@ -931,6 +941,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     )).then((_) {
                   if (mounted) setState(() {});
                 });
+              },
+            ),
+          if (isAndroid && !incomingOnly && !disabledSettings)
+            SettingsTile.switchTile(
+              title: Text(translate('Show chat button')),
+              initialValue: showAndroidChatButton,
+              onToggle: (show) async {
+                await bind.mainSetLocalOption(
+                    key: kOptionShowAndroidChatButton, value: show ? 'Y' : 'N');
+                if (mounted) setState(() {});
               },
             ),
           if (!bind.isDisableAccount())

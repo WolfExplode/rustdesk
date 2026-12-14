@@ -20,6 +20,7 @@ import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../utils/image.dart';
+import '../widgets/android_session_toolbar_slot.dart';
 
 final initText = '1' * 1024;
 
@@ -323,7 +324,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                         },
                       )
                   ] +
-                  (isWeb
+                  (isWeb || (isAndroid && !showAndroidChatButton)
                       ? []
                       : <Widget>[
                           futureBuilder(

@@ -10,6 +10,27 @@ enum GestureState {
   threeFingerVerticalDrag
 }
 
+class MouseMotion {
+  MouseMotion(this.sensitivity, this.maxGain, this._previous);
+
+  final double sensitivity;
+  final double maxGain;
+  Duration _previous;
+  double gain = 1;
+
+  void update(double distance, Duration time) {
+    final micros = (time - _previous).inMicroseconds;
+    _previous = time;
+    gain = sensitivity;
+    if (micros <= 0 || maxGain == 1) return;
+
+    // Keep precision below 100 logical pixels/s and reach full gain at 1500.
+    final speed = distance * Duration.microsecondsPerSecond / micros;
+    final t = ((speed - 100) / 1400).clamp(0.0, 1.0);
+    gain *= 1 + (maxGain - 1) * t * t * (3 - 2 * t);
+  }
+}
+
 class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   CustomTouchGestureRecognizer({
     Object? debugOwner,
@@ -26,6 +47,9 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureDragUpdateCallback? onOneFingerPanUpdate;
   GestureDragEndCallback? onOneFingerPanEnd;
   GestureDragCancelCallback? onOneFingerPanCancel;
+  double Function(int pointer)? oneFingerTouchPanFactor;
+  MouseMotion? Function(Duration)? oneFingerMouseMotion;
+  MouseMotion? _motion;
 
   // twoFingerScale : scale + pan event
   GestureScaleStartCallback? onTwoFingerScaleStart;
@@ -36,9 +60,51 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureDragStartCallback? onThreeFingerVerticalDragStart;
   GestureDragUpdateCallback? onThreeFingerVerticalDragUpdate;
   GestureDragEndCallback? onThreeFingerVerticalDragEnd;
+  ValueChanged<AxisDirection>? onThreeFingerHorizontalSwipe;
 
   var _currentState = GestureState.none;
   Timer? _debounceTimer;
+  Axis? _threeFingerDragAxis;
+  Offset _threeFingerDragDelta = Offset.zero;
+  DeviceGestureSettings? _singleTouchPanSettings;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _singleTouchPanSettings = null;
+    _motion = null;
+    if (pointerCount == 0 && event.kind == PointerDeviceKind.touch) {
+      _motion = oneFingerMouseMotion?.call(event.timeStamp);
+      final factor = oneFingerTouchPanFactor?.call(event.pointer) ?? 1.0;
+      if (factor < 1.0) {
+        _singleTouchPanSettings = DeviceGestureSettings(
+          touchSlop: computeHitSlop(event.kind, gestureSettings) * factor,
+        );
+      }
+    }
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) {
+      _motion?.update(event.delta.distance, event.timeStamp);
+    }
+    final settings = _singleTouchPanSettings;
+    if (settings == null ||
+        event is! PointerMoveEvent ||
+        event.kind != PointerDeviceKind.touch ||
+        pointerCount != 1) {
+      super.handleEvent(event);
+      return;
+    }
+    final previousSettings = gestureSettings;
+    gestureSettings = settings;
+    try {
+      super.handleEvent(event);
+    } finally {
+      gestureSettings = previousSettings;
+    }
+  }
 
   void _init() {
     debugPrint("CustomTouchGestureRecognizer init");
@@ -63,7 +129,9 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
         switch (_currentState) {
           case GestureState.oneFingerPan:
             if (onOneFingerPanUpdate != null) {
-              onOneFingerPanUpdate!(_getDragUpdateDetails(d));
+              final motion = _motion;
+              onOneFingerPanUpdate!(_getDragUpdateDetails(d,
+                  delta: motion == null ? null : d.focalPointDelta * motion.gain));
             }
             break;
           case GestureState.twoFingerScale:
@@ -72,7 +140,12 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
             }
             break;
           case GestureState.threeFingerVerticalDrag:
-            if (onThreeFingerVerticalDragUpdate != null) {
+            final onSwipe = onThreeFingerHorizontalSwipe;
+            if (onSwipe != null) {
+              if (d.pointerCount == 3) {
+                _updateThreeFingerDrag(d, onSwipe);
+              }
+            } else if (onThreeFingerVerticalDragUpdate != null) {
               onThreeFingerVerticalDragUpdate!(_getDragUpdateDetails(d));
             }
             break;
@@ -85,6 +158,8 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
     onEnd = (d) {
       debugPrint("ScaleGestureRecognizer onEnd");
       _debounceTimer?.cancel();
+      _threeFingerDragAxis = null;
+      _threeFingerDragDelta = Offset.zero;
       // end
       switch (_currentState) {
         case GestureState.oneFingerPan:
@@ -120,14 +195,44 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
     };
   }
 
+  void _updateThreeFingerDrag(
+      ScaleUpdateDetails details, ValueChanged<AxisDirection> onSwipe) {
+    if (_threeFingerDragAxis == Axis.horizontal) {
+      return;
+    }
+    if (_threeFingerDragAxis == Axis.vertical) {
+      onThreeFingerVerticalDragUpdate?.call(_getDragUpdateDetails(details));
+      return;
+    }
+    _threeFingerDragDelta += details.focalPointDelta;
+    final dx = _threeFingerDragDelta.dx;
+    final dy = _threeFingerDragDelta.dy;
+    if (dx.abs() > dy.abs() * 1.5) {
+      if (dx.abs() >= 36) {
+        _threeFingerDragAxis = Axis.horizontal;
+        onSwipe(dx > 0 ? AxisDirection.right : AxisDirection.left);
+      }
+    } else if (dy.abs() >= 12) {
+      _threeFingerDragAxis = Axis.vertical;
+      onThreeFingerVerticalDragUpdate?.call(
+          _getDragUpdateDetails(details, delta: _threeFingerDragDelta));
+    }
+  }
+
   // FIXME: This debounce logic is not working properly.
   // If we move our finger very fast, we won't be able to detect the "oneFingerPan" event sometimes.
   void onOneFingerStartDebounce(ScaleUpdateDetails d) {
+    // A short swipe can start before the tap recognizer reports the device kind.
+    final kind = _singleTouchPanSettings != null || _motion != null
+        ? PointerDeviceKind.touch
+        : null;
     start(ScaleUpdateDetails d) {
       _currentState = GestureState.oneFingerPan;
       if (onOneFingerPanStart != null) {
         onOneFingerPanStart!(DragStartDetails(
-            localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
+            localPosition: d.localFocalPoint,
+            globalPosition: d.focalPoint,
+            kind: kind));
       }
     }
 
@@ -162,11 +267,12 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
     }
   }
 
-  DragUpdateDetails _getDragUpdateDetails(ScaleUpdateDetails d) =>
+  DragUpdateDetails _getDragUpdateDetails(ScaleUpdateDetails d,
+          {Offset? delta}) =>
       DragUpdateDetails(
           globalPosition: d.focalPoint,
           localPosition: d.localFocalPoint,
-          delta: d.focalPointDelta);
+          delta: delta ?? d.focalPointDelta);
 
   DragEndDetails _getDragEndDetails(ScaleEndDetails d) =>
       DragEndDetails(velocity: d.velocity);
@@ -207,6 +313,7 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   GestureDragDownCallback? onHoldDragDown;
   GestureDragCancelCallback? onHoldDragCancel;
   GestureDragEndCallback? onHoldDragEnd;
+  bool ignoreOverlappingTouches = false;
 
   bool _isStart = false;
 
@@ -219,9 +326,19 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
 
   final Map<int, _TapTracker> _trackers = <int, _TapTracker>{};
 
+  bool isHoldDragCandidate(int pointer) =>
+      _firstTap != null && _trackers.containsKey(pointer);
+
   @override
   bool isPointerAllowed(PointerDownEvent event) {
     if (_firstTap == null) {
+      // Resetting a hold on overlapping lifts releases the shared gesture
+      // arena before the multi-finger tap can claim it.
+      if (ignoreOverlappingTouches &&
+          event.kind == PointerDeviceKind.touch &&
+          _trackers.isNotEmpty) {
+        return false;
+      }
       switch (event.buttons) {
         case kPrimaryButton:
           if (onHoldDragStart == null &&
@@ -282,11 +399,12 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
         _registerFirstTap(tracker);
       } else if (_secondTap != null) {
         if (event.pointer == _secondTap!.pointer) {
-          if (onHoldDragEnd != null) {
-            onHoldDragEnd!(DragEndDetails());
-            _secondTap = null;
-            _isStart = false;
-          }
+          _stopSecondTapDownTimer();
+          _trackers.remove(tracker.pointer);
+          _freezeTracker(tracker);
+          _secondTap = null;
+          _isStart = false;
+          onHoldDragEnd?.call(DragEndDetails());
         }
       } else {
         _reject(tracker);
@@ -473,11 +591,13 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   GestureTapDownCallback? onDoubleFinerTapDown;
   GestureTapDownCallback? onDoubleFinerTap;
   GestureTapCancelCallback? onDoubleFinerTapCancel;
+  GestureTapDownCallback? onThreeFingerTap;
 
   Timer? _firstTapTimer;
   _TapTracker? _firstTap;
 
   PointerDownEvent? _lastPointerDownEvent;
+  int? _threeFingerPointerCount;
 
   var _isStart = false;
 
@@ -506,6 +626,15 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   @override
   void addAllowedPointer(PointerDownEvent event) {
     debugPrint("addAllowedPointer");
+    if (onThreeFingerTap != null) {
+      if (event.kind != PointerDeviceKind.touch || _upTap.isNotEmpty) {
+        _threeFingerPointerCount = null;
+      } else if (!_isStart) {
+        _threeFingerPointerCount = 1;
+      } else if (_threeFingerPointerCount != null) {
+        _threeFingerPointerCount = _threeFingerPointerCount! + 1;
+      }
+    }
     if (_isStart) {
       // second
       if (onDoubleFinerTapDown != null) {
@@ -546,6 +675,11 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
       debugPrint("PointerUpEvent");
       _upTap.add(tracker.pointer);
     } else if (event is PointerMoveEvent) {
+      if (_threeFingerPointerCount != null &&
+          !tracker.isWithinGlobalTolerance(
+              event, computeHitSlop(event.kind, gestureSettings))) {
+        _threeFingerPointerCount = null;
+      }
       if (!tracker.isWithinGlobalTolerance(event, kDoubleTapTouchSlop)) {
         _reject(tracker);
       }
@@ -571,6 +705,7 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   }
 
   void _reject(_TapTracker tracker) {
+    _threeFingerPointerCount = null;
     _trackers.remove(tracker.pointer);
     tracker.entry.resolve(GestureDisposition.rejected);
     _freezeTracker(tracker);
@@ -626,7 +761,12 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
 
   void _timeoutCheck() {
     _isStart = false;
-    if (_upTap.length == 2) {
+    final threeFingerTap = _lastPointerDownEvent;
+    if (_threeFingerPointerCount == 3 &&
+        _upTap.length == 3 &&
+        threeFingerTap != null) {
+      _resolve(threeFingerTap: threeFingerTap);
+    } else if (_upTap.length == 2) {
       _resolve();
     } else {
       _reset();
@@ -634,9 +774,15 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
     _upTap.clear();
   }
 
-  void _resolve() {
+  void _resolve({PointerDownEvent? threeFingerTap}) {
     // TODO tap down details
-    if (onDoubleFinerTap != null) {
+    if (threeFingerTap != null) {
+      onThreeFingerTap?.call(TapDownDetails(
+        globalPosition: threeFingerTap.position,
+        localPosition: threeFingerTap.localPosition,
+        kind: threeFingerTap.kind,
+      ));
+    } else if (onDoubleFinerTap != null) {
       onDoubleFinerTap!(TapDownDetails(
         kind: _lastPointerDownEvent?.kind,
       ));

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
@@ -73,6 +74,27 @@ class _GestureHelpState extends State<GestureHelp> {
     }
   }
 
+  Widget _mouseSetting(AndroidMouseSetting setting, String title,
+      String Function(int) label) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text(translate(title)),
+      trailing: DropdownButton<int>(
+        value: setting.read(),
+        items: [
+          for (final value in setting.choices)
+            DropdownMenuItem(value: value, child: Text(label(value))),
+        ],
+        onChanged: (value) async {
+          if (value == null) return;
+          await setting.save(value);
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
@@ -121,6 +143,42 @@ class _GestureHelpState extends State<GestureHelp> {
                           });
                         },
                       ),
+                      if (isAndroid && !_touchMode)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title:
+                              Text(translate('Swipe distance to move cursor')),
+                          trailing: DropdownButton<AndroidMouseSwipeDistance>(
+                            value: AndroidMouseSwipeDistance.read(),
+                            items: AndroidMouseSwipeDistance.values
+                                .map((distance) => DropdownMenuItem(
+                                      value: distance,
+                                      child: Text(
+                                        distance ==
+                                                AndroidMouseSwipeDistance.systemDefault
+                                            ? translate('Default')
+                                            : '${distance.percent}%',
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: (distance) async {
+                              if (distance == null) return;
+                              await distance.save();
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
+                      if (isAndroid && !_touchMode) ...[
+                        _mouseSetting(AndroidMouseSetting.sensitivity,
+                            'Mouse sensitivity', (v) => '$v%'),
+                        _mouseSetting(AndroidMouseSetting.acceleration,
+                            'Mouse acceleration',
+                            (v) => v == 1 ? translate('Off') : '$v×'),
+                      ],
+                      if (isAndroid)
+                        _mouseSetting(AndroidMouseSetting.scrollSensitivity,
+                            'Three-finger scroll sensitivity', (v) => '$v%'),
                       Transform.translate(
                         offset: const Offset(-10.0, 0.0),
                         child: Row(

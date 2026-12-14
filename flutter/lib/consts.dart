@@ -250,6 +250,7 @@ const String kOptionToggleViewOnly = "view-only";
 const String kOptionToggleShowMyCursor = "show-my-cursor";
 
 const String kOptionDisableFloatingWindow = "disable-floating-window";
+const String kOptionShowAndroidChatButton = "show-android-chat-button";
 
 const String kOptionKeepScreenOn = "keep-screen-on";
 

@@ -58,6 +58,54 @@ bool isSpecialHoldDragActive = false;
 // Cache the last focal point to calculate deltas in special hold-drag mode.
 Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 
+const _androidMouseSwipeDistanceOption = 'android-mouse-swipe-distance';
+
+enum AndroidMouseSetting {
+  sensitivity('android-mouse-sensitivity', [50, 75, 100, 125, 150, 200], 100),
+  acceleration('android-mouse-acceleration', [1, 2, 4, 6, 8], 1),
+  scrollSensitivity(
+      'android-three-finger-scroll-sensitivity', [25, 50, 75, 100], 50);
+
+  const AndroidMouseSetting(this.key, this.choices, this.initial);
+  final String key;
+  final List<int> choices;
+  final int initial;
+
+  int read() {
+    final value = int.tryParse(bind.mainGetLocalOption(key: key));
+    return value != null && choices.contains(value) ? value : initial;
+  }
+
+  Future<void> save(int value) => bind.mainSetLocalOption(
+      key: key, value: value == initial ? '' : value.toString());
+
+  static MouseMotion? motion(Duration start) {
+    final speed = sensitivity.read();
+    final gain = acceleration.read();
+    if (speed == 100 && gain == 1) return null;
+    return MouseMotion(speed / 100, gain.toDouble(), start);
+  }
+}
+
+enum AndroidMouseSwipeDistance {
+  systemDefault(100),
+  half(50),
+  quarter(25);
+
+  const AndroidMouseSwipeDistance(this.percent);
+  final int percent;
+
+  static AndroidMouseSwipeDistance read() {
+    final value = bind.mainGetLocalOption(key: _androidMouseSwipeDistanceOption);
+    return values.firstWhere((distance) => distance.percent.toString() == value,
+        orElse: () => systemDefault);
+  }
+
+  Future<void> save() => bind.mainSetLocalOption(
+      key: _androidMouseSwipeDistanceOption,
+      value: this == systemDefault ? '' : percent.toString());
+}
+
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
@@ -76,6 +124,18 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
       _RawTouchGestureDetectorRegionState();
 }
 
+class ThreeFingerScroll {
+  double _distance = 0;
+
+  int update(double delta, int sensitivity) {
+    _distance += delta / 4 * (sensitivity / 100);
+    if (_distance.abs() <= 1) return 0;
+    final direction = _distance.sign.toInt();
+    _distance = 0;
+    return direction;
+  }
+}
+
 /// touchMode only:
 ///   LongPress -> right click
 ///   OneFingerPan -> start/end -> left down start/end
@@ -90,7 +150,8 @@ class _RawTouchGestureDetectorRegionState
   Offset _cacheLongPressPosition = Offset(0, 0);
   // Timestamp of the last long press event.
   int _cacheLongPressPositionTs = 0;
-  double _mouseScrollIntegral = 0; // mouse scroll speed controller
+  final _threeFingerScroll = ThreeFingerScroll();
+  int _threeFingerScrollSensitivity = 100;
   double _scale = 1;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
@@ -322,6 +383,18 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
+  Future<void> onThreeFingerTap(TapDownDetails details) async {
+    final position = details.localPosition;
+    if (handleTouch) {
+      if (!await ffi.cursorModel.move(position.dx, position.dy)) {
+        return;
+      }
+    } else if (ffi.cursorModel.shouldBlock(position.dx, position.dy)) {
+      return;
+    }
+    await inputModel.tap(MouseButtons.wheel);
+  }
+
   onHoldDragStart(DragStartDetails d) async {
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
@@ -517,20 +590,25 @@ class _RawTouchGestureDetectorRegionState
   }
 
   get onHoldDragCancel => null;
+
+  Future<void> onThreeFingerHorizontalSwipe(AxisDirection direction) {
+    return inputModel.tap(direction == AxisDirection.left
+        ? MouseButtons.back
+        : MouseButtons.forward);
+  }
+
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
       : (d) {
-          _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
-            inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
-            inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
+          final steps = _threeFingerScroll.update(
+              d.delta.dy, _threeFingerScrollSensitivity);
+          if (steps != 0) {
+            inputModel.scroll(steps);
           }
         };
 
   makeGestures(BuildContext context) {
+    late HoldTapMoveGestureRecognizer holdDrag;
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
@@ -561,7 +639,9 @@ class _RawTouchGestureDetectorRegionState
       HoldTapMoveGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
               () => HoldTapMoveGestureRecognizer(),
-              (instance) => instance
+                (instance) => holdDrag = instance
+                ..ignoreOverlappingTouches =
+                    isAndroid && !ffi.ffiModel.isPeerAndroid
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
                 ..onHoldDragCancel = onHoldDragCancel
@@ -571,7 +651,9 @@ class _RawTouchGestureDetectorRegionState
               () => DoubleFinerTapGestureRecognizer(), (instance) {
         instance
           ..onDoubleFinerTap = onDoubleFinerTap
-          ..onDoubleFinerTapDown = onDoubleFinerTapDown;
+          ..onDoubleFinerTapDown = onDoubleFinerTapDown
+          ..onThreeFingerTap =
+              isAndroid && !ffi.ffiModel.isPeerAndroid ? onThreeFingerTap : null;
       }),
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
@@ -579,13 +661,28 @@ class _RawTouchGestureDetectorRegionState
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
+          ..oneFingerMouseMotion =
+              isAndroid && !handleTouch ? AndroidMouseSetting.motion : null
+          ..oneFingerTouchPanFactor = isAndroid && !handleTouch
+              ? (pointer) => holdDrag.isHoldDragCandidate(pointer)
+                  ? 1.0
+                  : AndroidMouseSwipeDistance.read().percent / 100
+              : null
           ..onOneFingerPanUpdate = onOneFingerPanUpdate
           ..onOneFingerPanEnd = onOneFingerPanEnd
           ..onOneFingerPanCancel = onOneFingerPanCancel
           ..onTwoFingerScaleStart = onTwoFingerScaleStart
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
-          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
+          ..onThreeFingerVerticalDragStart =
+              isAndroid && !ffi.ffiModel.isPeerAndroid
+                  ? (_) => _threeFingerScrollSensitivity =
+                      AndroidMouseSetting.scrollSensitivity.read()
+                  : null
+          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate
+          ..onThreeFingerHorizontalSwipe = isAndroid && !ffi.ffiModel.isPeerAndroid
+              ? onThreeFingerHorizontalSwipe
+              : null;
       }),
     };
   }

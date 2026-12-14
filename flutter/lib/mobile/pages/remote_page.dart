@@ -23,6 +23,9 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../keyboard_toolbar.dart' hide toolbarControls;
+import '../widgets/android_session_toolbar_slot.dart';
+import '../widgets/keyboard_toolbar_settings.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -605,6 +608,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
+    final showChat = !isAndroid || showAndroidChatButton;
     return BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
@@ -658,14 +662,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   'Y')
                                 IconButton(
                                   color: Colors.white,
-                                  icon: Icon(gFFI.ffiModel.touchMode
-                                      ? Icons.touch_app
-                                      : Icons.mouse),
+                                  icon: Icon(!showChat
+                                      ? Icons.tune
+                                      : gFFI.ffiModel.touchMode
+                                          ? Icons.touch_app
+                                          : Icons.mouse),
                                   onPressed: () => setState(
                                       () => _showGestureHelp = !_showGestureHelp),
                                 ),
                             ]) +
-                  (isWeb
+                  (isWeb || !showChat
                       ? []
                       : <Widget>[
                           futureBuilder(
@@ -685,6 +691,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   ))
                         ]) +
                   [
+                    if (!showChat &&
+                        !ffiModel.isPeerAndroid &&
+                        !ffiModel.viewOnly &&
+                        ffiModel.keyboard)
+                      AndroidInputModeButton(
+                        touchMode: ffiModel.touchMode,
+                        onSwitchMode: _switchInputMode,
+                      ),
                     IconButton(
                       color: Colors.white,
                       icon: Icon(Icons.more_vert),
@@ -723,6 +737,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
           return KeyHelpTools(
+              hidden: hiddenToolbarKeys.value,
               keyboardIsVisible: keyboardVisibilityController.isVisible &&
                   (_showEdit || chatKeyboardRequested),
               showGestureHelp: _showGestureHelp);
@@ -962,6 +977,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _switchInputMode() async {
+    final ffiModel = gFFI.ffiModel;
+    if (!ffiModel.touchMode) {
+      inputModel.setRelativeMouseMode(false);
+    }
+    ffiModel.toggleTouchMode();
+    await bind.mainSetLocalOption(
+        key: kOptionTouchMode, value: ffiModel.touchMode ? 'Y' : 'N');
+  }
+
   /// aka changeTouchMode
   BottomAppBar getGestureHelp() {
     return BottomAppBar(
@@ -1001,6 +1026,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 }
 
 class KeyHelpTools extends StatefulWidget {
+  final Set<String> hidden;
   final bool keyboardIsVisible;
   final bool showGestureHelp;
 
@@ -1008,7 +1034,9 @@ class KeyHelpTools extends StatefulWidget {
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
   KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+      {required this.hidden,
+      required this.keyboardIsVisible,
+      required this.showGestureHelp});
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -1016,7 +1044,7 @@ class KeyHelpTools extends StatefulWidget {
 
 class _KeyHelpToolsState extends State<KeyHelpTools> {
   var _more = true;
-  var _fn = false;
+  var _fn = true;
   var _pin = false;
   final _keyboardVisibilityController = KeyboardVisibilityController();
   final _key = GlobalKey();
@@ -1062,146 +1090,112 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   Widget build(BuildContext context) {
     final keyboard = HardwareKeyboard.instance;
     // Keep touch selections visible without physical modifiers opening the bar.
-    final hasTouchModifier = (inputModel.ctrl && !keyboard.isControlPressed) ||
-        (inputModel.alt && !keyboard.isAltPressed) ||
-        (inputModel.shift && !keyboard.isShiftPressed) ||
-        (inputModel.command && !keyboard.isMetaPressed);
-    if (!_pin && !hasTouchModifier && !widget.requestShow) {
+    final active = {
+      if (inputModel.ctrl && !keyboard.isControlPressed) 'Ctrl',
+      if (inputModel.alt && !keyboard.isAltPressed) 'Alt',
+      if (inputModel.shift && !keyboard.isShiftPressed) 'Shift',
+      if (inputModel.command && !keyboard.isMetaPressed) 'Win',
+    };
+    final platform = gFFI.ffiModel.pi.platform;
+    final pinned = _pin && !widget.hidden.contains('Pin');
+    final rows = toolbarRows(
+      widget.hidden,
+      functions: _fn,
+      more: _more,
+      extended: platform == kPeerPlatformWindows || platform == kPeerPlatformLinux,
+      active: active,
+    );
+    if (rows.isEmpty || (!pinned && active.isEmpty && !widget.requestShow)) {
       gFFI.cursorModel
           .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
       return Offstage();
     }
     final size = MediaQuery.of(context).size;
 
-    final pi = gFFI.ffiModel.pi;
-    final isMac = pi.platform == kPeerPlatformMacOS;
-    final isWin = pi.platform == kPeerPlatformWindows;
-    final isLinux = pi.platform == kPeerPlatformLinux;
-    final modifiers = <Widget>[
-      wrap('Ctrl ', () {
+    final isMac = platform == kPeerPlatformMacOS;
+    final buttons = <String, Widget>{
+      'Ctrl': wrap('Ctrl ', () {
         setState(() => inputModel.ctrl = !inputModel.ctrl);
       }, active: inputModel.ctrl),
-      wrap(' Alt ', () {
+      'Alt': wrap(' Alt ', () {
         setState(() => inputModel.alt = !inputModel.alt);
       }, active: inputModel.alt),
-      wrap('Shift', () {
+      'Shift': wrap('Shift', () {
         setState(() => inputModel.shift = !inputModel.shift);
       }, active: inputModel.shift),
-      wrap(isMac ? ' Cmd ' : ' Win ', () {
+      'Win': wrap(isMac ? ' Cmd ' : ' Win ', () {
         setState(() => inputModel.command = !inputModel.command);
       }, active: inputModel.command),
-    ];
-    final keys = <Widget>[
-      wrap(
-          ' Fn ',
-          () => setState(
-                () {
-                  _fn = !_fn;
-                  if (_fn) {
-                    _more = false;
-                  }
-                },
-              ),
-          active: _fn),
-      wrap(
-          '',
-          () => setState(
-                () => _pin = !_pin,
-              ),
-          active: _pin,
-          icon: Icons.push_pin),
-      wrap(
-          ' ... ',
-          () => setState(
-                () {
-                  _more = !_more;
-                  if (_more) {
-                    _fn = false;
-                  }
-                },
-              ),
+      'Fn': wrap(' Fn ', () => setState(() => _fn = !_fn), active: _fn),
+      'Pin': wrap('', () => setState(() => _pin = !_pin),
+          active: pinned, icon: Icons.push_pin),
+      'More': wrap(' ... ', () => setState(() => _more = !_more),
           active: _more),
-    ];
-    final fn = <Widget>[
-      SizedBox(width: 9999),
-    ];
-    for (var i = 1; i <= 12; ++i) {
-      final name = 'F$i';
-      fn.add(wrap(name, () {
-        inputModel.inputKey('VK_$name');
-      }));
-    }
-    final more = <Widget>[
-      SizedBox(width: 9999),
-      wrap('Esc', () {
+      for (final name in toolbarFunctions)
+        name: wrap(name, () => inputModel.inputKey('VK_$name')),
+      'Esc': wrap('Esc', () {
         inputModel.inputKey('VK_ESCAPE');
       }),
-      wrap('Tab', () {
+      'Tab': wrap('Tab', () {
         inputModel.inputKey('VK_TAB');
       }),
-      wrap('Home', () {
+      'Home': wrap('Home', () {
         inputModel.inputKey('VK_HOME');
       }),
-      wrap('End', () {
+      'End': wrap('End', () {
         inputModel.inputKey('VK_END');
       }),
-      wrap('Ins', () {
+      'Ins': wrap('Ins', () {
         inputModel.inputKey('VK_INSERT');
       }),
-      wrap('Del', () {
+      'Del': wrap('Del', () {
         inputModel.inputKey('VK_DELETE');
       }),
-      wrap('PgUp', () {
+      'PgUp': wrap('PgUp', () {
         inputModel.inputKey('VK_PRIOR');
       }),
-      wrap('PgDn', () {
+      'PgDn': wrap('PgDn', () {
         inputModel.inputKey('VK_NEXT');
       }),
-      // to-do: support PrtScr on Mac
-      if (isWin || isLinux)
-        wrap('PrtScr', () {
-          inputModel.inputKey('VK_SNAPSHOT');
-        }),
-      if (isWin || isLinux)
-        wrap('ScrollLock', () {
-          inputModel.inputKey('VK_SCROLL');
-        }),
-      if (isWin || isLinux)
-        wrap('Pause', () {
-          inputModel.inputKey('VK_PAUSE');
-        }),
-      if (isWin || isLinux)
-        // Maybe it's better to call it "Menu"
-        // https://en.wikipedia.org/wiki/Menu_key
-        wrap('Menu', () {
-          inputModel.inputKey('Apps');
-        }),
-      wrap('Enter', () {
+      'PrtScr': wrap('PrtScr', () {
+        inputModel.inputKey('VK_SNAPSHOT');
+      }),
+      'ScrollLock': wrap('ScrollLock', () {
+        inputModel.inputKey('VK_SCROLL');
+      }),
+      'Pause': wrap('Pause', () {
+        inputModel.inputKey('VK_PAUSE');
+      }),
+      // Maybe it's better to call it "Menu"
+      // https://en.wikipedia.org/wiki/Menu_key
+      'Menu': wrap('Menu', () {
+        inputModel.inputKey('Apps');
+      }),
+      'Enter': wrap('Enter', () {
         inputModel.inputKey('VK_ENTER');
       }),
-      SizedBox(width: 9999),
-      wrap('', () {
+      '←': wrap('', () {
         inputModel.inputKey('VK_LEFT');
       }, icon: Icons.keyboard_arrow_left),
-      wrap('', () {
+      '↑': wrap('', () {
         inputModel.inputKey('VK_UP');
       }, icon: Icons.keyboard_arrow_up),
-      wrap('', () {
+      '↓': wrap('', () {
         inputModel.inputKey('VK_DOWN');
       }, icon: Icons.keyboard_arrow_down),
-      wrap('', () {
+      '→': wrap('', () {
         inputModel.inputKey('VK_RIGHT');
       }, icon: Icons.keyboard_arrow_right),
-      wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
+      'Ctrl+C': wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
         sendPrompt(isMac, 'VK_C');
       }),
-      wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
+      'Ctrl+V': wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
         sendPrompt(isMac, 'VK_V');
       }),
-      wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
+      'Ctrl+S': wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
         sendPrompt(isMac, 'VK_S');
       }),
-    ];
+    };
     final space = size.width > 320 ? 4.0 : 2.0;
     // 500 ms is long enough for this widget to be built!
     Future.delayed(Duration(milliseconds: 500), () {
@@ -1212,14 +1206,17 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         color: Color(0xAA000000),
         padding: EdgeInsets.only(
             top: _keyboardVisibilityController.isVisible ? 24 : 4, bottom: 8),
-        child: Wrap(
-          spacing: space,
-          runSpacing: space,
-          children: <Widget>[SizedBox(width: 9999)] +
-              modifiers +
-              keys +
-              (_fn ? fn : []) +
-              (_more ? more : []),
+        child: SingleChildScrollView(
+          child: Wrap(
+            spacing: space,
+            runSpacing: space,
+            children: [
+              for (final row in rows) ...[
+                SizedBox(width: 9999),
+                for (final id in row) buttons[id]!,
+              ],
+            ],
+          ),
         ));
   }
 }

@@ -4,7 +4,7 @@ name: Wheel lines e2e Windows
 
 on:
   push:
-    branches: [e2e/page-scroll]
+    branches: [e2e/wheel-lines]
     paths: [e2e/wl/RUN-windows]
 
 permissions:

@@ -1,4 +1,4 @@
-# Throwaway: builds the page-scroll direction fix (84e4167) and the same tree with the fix reverted (master).
+# Throwaway: builds the page-scroll direction fix (bdf93e7) and the same tree with the fix reverted (master).
 # Nothing is signed or published.
 name: Page scroll e2e builds
 

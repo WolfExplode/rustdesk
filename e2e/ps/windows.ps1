@@ -29,6 +29,8 @@ public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  public static string Fg() { var sb = new System.Text.StringBuilder(512); GetWindowText(GetForegroundWindow(), sb, 512); return sb.ToString(); }
   public static string Under(int x, int y) {
     var p = new POINT(); p.X = x; p.Y = y;
     var sb = new System.Text.StringBuilder(512); GetWindowText(GetAncestor(WindowFromPoint(p), 2), sb, 512);
@@ -75,6 +77,11 @@ Log "windows before: $(Windows)"
 CloseOobe; Start-Sleep -Seconds 3
 Log "windows after: $(Windows)"
 Shot 'desktop-start'
+# Wheel to the window under the pointer (SPI_SETMOUSEWHEELROUTING 2), as on the x64 image.
+[uint32]$route = 0; [W]::SystemParametersInfo(0x201C, 0, [ref]$route, 0) | Out-Null
+[W]::SystemParametersInfo(0x201D, 0, [IntPtr]2, 2) | Out-Null
+[uint32]$route2 = 0; [W]::SystemParametersInfo(0x201C, 0, [ref]$route2, 0) | Out-Null
+Log "wheel routing $route -> $route2"
 
 $variants = @('base', 'fix'); if (Test-Path "$Root\rel\rustdesk.exe") { $variants = @('rel') + $variants }
 foreach ($variant in $variants) {
@@ -99,7 +106,7 @@ foreach ($variant in $variants) {
     Start-Sleep -Seconds 2
     Shot "session-$variant-$mode"
     $cx = [int](($r.Left + $r.Right) / 2); $cy = [int](($r.Top + $r.Bottom) / 2) + 40
-    Log "under the cursor: $([W]::Under($cx, $cy))"
+    Log "under the cursor: $([W]::Under($cx, $cy)); foreground: $([W]::Fg())"
     foreach ($n in -1, 1) {
       Log "== case $variant-$mode std:$n start"
       [W]::mouse_event(0x0800, 0, 0, 120 * $n, [UIntPtr]::Zero)

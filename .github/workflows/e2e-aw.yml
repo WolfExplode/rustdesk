@@ -1,0 +1,61 @@
+# Throwaway: Android controller wheel e2e. An X11 host in a container on the runner logs every wheel
+# button; the emulator connects to it by direct IP and gets virtual mice through Android's uinput tool.
+# Line 1 of RUN: a Full Flutter CI run to take APKs from, or "release" for the official 1.5.5 APK only.
+name: Android wheel e2e
+
+on:
+  push:
+    branches: [e2e/android-wheel]
+    paths: [e2e/aw/RUN]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['35', '36', '36.1', '37.0']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Official 1.5.5 packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk/rel"
+          curl -fsSL -o "$RUNNER_TEMP/apk/rel/app.apk" https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64-signed.apk
+          curl -fsSL -o "$RUNNER_TEMP/host.deb" https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.deb
+          echo "45d7a83502ef6db51bb59f3e513b4ed074b88ec9fd6750a3b24c294d2fe8673b  $RUNNER_TEMP/apk/rel/app.apk" | sha256sum -c
+          echo "351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f  $RUNNER_TEMP/host.deb" | sha256sum -c
+      - name: Host
+        run: bash e2e/aw/host.sh "$RUNNER_TEMP/host.deb"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash e2e/aw/android.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/apk"
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/shared/wheel.log" "$RUNNER_TEMP/out/" || true
+          pw=$(cat "$RUNNER_TEMP/shared/hostpw")
+          grep -rlF "$pw" "$RUNNER_TEMP/out" | xargs -r sed -i "s/$pw/<pw>/g"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: android-${{ matrix.api }}
+          path: ${{ runner.temp }}/out

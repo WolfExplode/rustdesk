@@ -60,6 +60,14 @@ WriteLf "$cfg\RustDesk_local.toml" "[options]`nenable-check-update = 'N'`n"
 $scale = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 Log "$Label, processor $env:PROCESSOR_ARCHITECTURE, screen $($scale.Width)x$($scale.Height), lines per notch $(Lines)"
 
+# A windows-11-arm image can start on Windows' first-run privacy page, which covers the client and takes the wheel.
+function Windows() { (Get-Process | Where-Object MainWindowTitle | ForEach-Object { "$($_.Name)=$($_.MainWindowTitle)" }) -join '; ' }
+function CloseOobe() { Stop-Process -Name WWAHost, UserOOBEBroker -Force -ErrorAction SilentlyContinue }
+Log "windows before: $(Windows)"
+CloseOobe; Start-Sleep -Seconds 3
+Log "windows after: $(Windows)"
+Shot 'desktop-start'
+
 $variants = @('base', 'fix'); if (Test-Path "$Root\rel\rustdesk.exe") { $variants = @('rel') + $variants }
 foreach ($variant in $variants) {
   $exe = "$Root\$variant\rustdesk.exe"
@@ -68,6 +76,7 @@ foreach ($variant in $variants) {
     $set = if ($mode -eq 'page') { [uint32]::MaxValue } else { [uint32]3 }
     [W]::SystemParametersInfo(0x69, $set, [IntPtr]::Zero, 2) | Out-Null
     Log "== variant $variant $mode`: $(Machine $exe) $id, lines per notch $(Lines)"
+    CloseOobe
     $p = Start-Process $exe -ArgumentList '--connect', $hostAddr, '--password', $hostPw -PassThru -RedirectStandardOutput "$Out\main-$variant-$mode.out"
     $h = [IntPtr]::Zero
     for ($i = 0; $i -lt 90 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Seconds 1; $h = [W]::Find('pagescroll-host') }

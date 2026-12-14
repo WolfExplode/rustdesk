@@ -388,6 +388,16 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
 
                 }
+                "get_scroll_factor" -> {
+                    // What Flutter's AndroidTouchProcessor multiplies AXIS_VSCROLL by.
+                    result.success(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            android.view.ViewConfiguration.get(this).scaledVerticalScrollFactor.toDouble()
+                        } else {
+                            null
+                        }
+                    )
+                }
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)

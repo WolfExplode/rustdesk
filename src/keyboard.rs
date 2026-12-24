@@ -714,6 +714,9 @@ fn start_grab_loop() {
                 return Some(event);
             }
 
+            #[cfg(windows)]
+            let event = crate::platform::windows::keyboard::fill_missing_scan_code(event);
+
             let _scan_code = event.position_code;
             let _code = event.platform_code as KeyCode;
 
